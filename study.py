@@ -8,7 +8,7 @@ learner has earned, what is due for review, and what to study next.
 Files are canonical. Every judgement is replayed from `log.jsonl`, so the
 same log always produces the same skill map.
 
-Standard library only. Python 3.9+.
+Standard library only. Python 3.10+.
 """
 from __future__ import annotations
 

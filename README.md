@@ -32,7 +32,7 @@ study-ops 就是补这三件事：
 
 ## 快速开始
 
-需要 Python 3.9 以上，不用装任何依赖。读 PDF 的话另装 `pdftotext`（macOS：`brew install poppler`）。
+需要 Python 3.10 以上，不用装任何依赖。读 PDF 的话另装 `pdftotext`（macOS：`brew install poppler`）。
 
 ```bash
 git clone https://github.com/luochen211/study-ops.git

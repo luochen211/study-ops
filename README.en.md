@@ -16,7 +16,7 @@ The shape follows [career-ops](https://github.com/santifer/career-ops): clone th
 
 ## Quick start
 
-Python 3.9+, no dependencies (`pdftotext` for PDFs).
+Python 3.10+, no dependencies (`pdftotext` for PDFs).
 
 ```bash
 git clone https://github.com/luochen211/study-ops.git
