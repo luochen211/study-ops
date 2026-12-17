@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: ["**/*.md", "docs/**"]
+  push:
+    branches: [main]
+    paths-ignore: ["**/*.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - run: python -m unittest discover -s tests -v
+      - name: Example topic end to end
+        run: |
+          export STUDY_OPS_DATA="$RUNNER_TEMP/data"
+          python study.py example
+          python study.py check 孙子兵法
+          python study.py record 孙子兵法 wushi --kind diagnostic --result pass --level 2
+          python study.py status 孙子兵法
+          python study.py dashboard --out "$RUNNER_TEMP/dash.html"

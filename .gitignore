@@ -1,0 +1,7 @@
+# 用户层：你的材料、记录和进度页，永远不提交
+data/
+output/
+
+__pycache__/
+*.pyc
+.DS_Store
