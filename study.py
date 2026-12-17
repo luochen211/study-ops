@@ -45,6 +45,9 @@ COSTLY = {"recall", "review", "exam"}
 # Days until the next review, by level reached.
 BASE_INTERVAL = {0: 0, 1: 1, 2: 1, 3: 2, 4: 7, 5: 21}
 MAX_INTERVAL = 90
+MODES = ("quick", "strict")
+# quick: read the article first, start at level 1, every pass is worth one level up to the target.
+QUICK_START = 1
 # Questions answered from memory: the panel hides the source until the answer is recorded.
 CLOSED_BOOK = {"diagnostic", "recall", "review", "edge", "teach", "exam"}
 LEVEL_NAMES = {
@@ -190,16 +193,26 @@ def load_map(topic: str) -> dict:
     return {}
 
 
+def mode_of(m: dict) -> str:
+    return m.get("mode", "quick")
+
+
+def target_of(m: dict) -> int:
+    return m.get("target", 3 if mode_of(m) == "quick" else 4)
+
+
 def validate_map(topic: str, m: dict) -> tuple[list[str], list[str]]:
     errors, warnings = [], []
     subs = m.get("subskills")
     if not isinstance(subs, list) or not subs:
         return ["map.json 里要有非空的 subskills 列表"], warnings
-    target = m.get("target", 4)
-    if target not in (3, 4, 5):
-        errors.append("target 只能是 3、4 或 5")
-    if not 3 <= len(subs) <= 12:
-        warnings.append(f"子技能有 {len(subs)} 个；一轮学 4～10 个最合适，太多就拆成几个主题")
+    if mode_of(m) not in MODES:
+        errors.append("mode 只能是 quick 或 strict")
+    if target_of(m) not in (2, 3, 4, 5):
+        errors.append("target 只能是 2～5")
+    lo, hi = (2, 8) if mode_of(m) == "quick" else (3, 12)
+    if not lo <= len(subs) <= hi:
+        warnings.append(f"子技能有 {len(subs)} 个；{'快速档每篇挑 2～4 个最快' if mode_of(m) == 'quick' else '严格档一轮学 4～10 个最合适'}")
     sdir = topic_dir(topic) / "sources"
     seen = set()
     for s in subs:
@@ -253,14 +266,16 @@ def read_log(topic: str) -> list[dict]:
     return events
 
 
-def _fresh() -> dict:
-    return {"level": 0, "placed": False, "passes": [], "events": 0, "due": None,
+def _fresh(level: int = 0) -> dict:
+    return {"level": level, "placed": False, "passes": [], "events": 0, "due": None,
             "interval": 0, "last": None, "misconceptions": []}
 
 
 def replay(m: dict, events: list[dict]) -> dict:
     """Recompute every subskill's state from the log. Pure function."""
-    state = {s["id"]: _fresh() for s in m["subskills"]}
+    quick = mode_of(m) == "quick"
+    target = target_of(m)
+    state = {s["id"]: _fresh(QUICK_START if quick else 0) for s in m["subskills"]}
     for e in events:
         st = state.get(e.get("subskill"))
         if st is None:
@@ -283,7 +298,9 @@ def replay(m: dict, events: list[dict]) -> dict:
             st["passes"].append(kind)
             lv = st["level"]
             kinds = set(st["passes"])
-            if lv < 4 and len(st["passes"]) >= 2 and kinds & UNPROMPTED:
+            if quick and lv < target:
+                st["level"], st["passes"] = lv + 1, []
+            elif lv < 4 and len(st["passes"]) >= 2 and kinds & UNPROMPTED:
                 st["level"], st["passes"] = lv + 1, []
             elif lv == 4 and {"edge", "teach"} <= kinds:
                 st["level"], st["passes"] = 5, []
@@ -304,7 +321,8 @@ def summarize(topic: str) -> dict:
     m = load_map(topic)
     events = read_log(topic)
     state = replay(m, events)
-    target = m.get("target", 4)
+    target = target_of(m)
+    quick = mode_of(m) == "quick"
     t = today().isoformat()
     rows, due, focus = [], [], None
     for s in m["subskills"]:
@@ -325,7 +343,9 @@ def summarize(topic: str) -> dict:
     exam_ok = all_target and rows and all(
         any(e["subskill"] == r["id"] and e["result"] == "pass" for e in exam_events) for r in rows)
     overall = round(100 * sum(r["level"] for r in rows) / (5 * len(rows))) if rows else 0
-    if not placed:
+    if quick:
+        phase = "done" if all_target else "learn"
+    elif not placed:
         phase = "diagnostic"
     elif exam_ok:
         phase = "done"
@@ -334,7 +354,7 @@ def summarize(topic: str) -> dict:
     else:
         phase = "learn"
     return {"topic": topic, "title": m.get("title", topic), "goal": m.get("goal", ""),
-            "target": target, "today": t, "phase": phase, "overall": overall,
+            "mode": mode_of(m), "target": target, "today": t, "phase": phase, "overall": overall,
             "due": due, "focus": focus, "subskills": rows, "events": len(events),
             "last_activity": last_reach}
 
@@ -371,7 +391,8 @@ def render_status(s: dict) -> str:
     out.append("-" * 72)
     phase = {"diagnostic": "还没诊断：先问 3～5 题定起点", "learn": "学习中",
              "exam": "全部达标：可以结业考了", "done": "已结业"}[s["phase"]]
-    out.append(f"阶段：{phase}　目标：每项 {s['target']}/5　今天到期：{len(s['due'])} 项")
+    mode = "快速档" if s["mode"] == "quick" else "严格档"
+    out.append(f"{mode}　阶段：{phase}　目标：每项 {s['target']}/5　今天到期：{len(s['due'])} 项")
     return "\n".join(out)
 
 
@@ -392,11 +413,16 @@ def cmd_next(a) -> None:
         plan.append(f"先复习到期的：{', '.join(s['due'])}（不预告，直接问，用 --kind review 记录）")
     if s["phase"] == "learn" and s["focus"]:
         f = next(r for r in s["subskills"] if r["id"] == s["focus"])
-        plan.append(f"再推进当前重点 {f['id']} {f['name']}（现在 {f['level']}/5）")
+        if s["mode"] == "quick":
+            plan.append(f"快速档：问 {f['id']} {f['name']}（现在 {f['level']}/5，目标 {s['target']}）。"
+                        "一道解释原因或预测，一道套到学习者自己的事上；答对一题升一级，不做诊断")
+        else:
+            plan.append(f"再推进当前重点 {f['id']} {f['name']}（现在 {f['level']}/5）")
     if s["phase"] == "exam":
         plan.append("全部达标：按 modes/exam.md 做结业考，每个子技能至少一题，外加一道综合题")
     if s["phase"] == "done":
-        plan.append("已结业：只做到期复习；想更深就把 target 调到 5")
+        plan.append("已达标：以后只做到期复习；想吃透就把 map.json 的 mode 改成 strict" if s["mode"] == "quick"
+                    else "已结业：只做到期复习；想更深就把 target 调到 5")
     emit({**{k: s[k] for k in ("topic", "title", "phase", "today", "due", "focus", "overall")},
           "plan": plan,
           "open_misconceptions": [{"id": r["id"], **mc} for r in s["subskills"] for mc in r["misconceptions"]]})
@@ -540,8 +566,8 @@ async function tick(){
   const k=JSON.stringify(d);if(k===sig)return;sig=k;
   if(d.error){document.getElementById('current').innerHTML='<p class="empty">'+esc(d.error)+'</p>';return}
   const s=d.summary;document.getElementById('title').textContent=s.title;
-  const ph={diagnostic:'诊断中',learn:'学习中',exam:'可结业考',done:'已结业'}[s.phase];
-  document.getElementById('meta').textContent=`${ph} · 总进度 ${s.overall}% · 目标每项 ${s.target}/5 · ${s.today}`;
+  const ph={diagnostic:'诊断中',learn:'学习中',exam:'可结业考',done:s.mode==='quick'?'已学完':'已结业'}[s.phase];
+  document.getElementById('meta').textContent=`${s.mode==='quick'?'快速档':'严格档'} · ${ph} · 总进度 ${s.overall}% · 目标每项 ${s.target}/5 · ${s.today}`;
   const c=d.current;let h='<h2>当前这道题</h2>';
   if(!c){h+='<p class="empty">还没有出题。</p>'}else{
     h+=`<span class="chip">${KIND[c.kind]||'提问'}</span><span class="chip">${esc(c.subskill)} ${esc(c.name)}</span>`;

@@ -16,12 +16,22 @@ TOPIC = "孙子兵法"
 
 
 class Base(unittest.TestCase):
+    MODE = "strict"
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.env = {"STUDY_OPS_DATA": self.tmp.name, "STUDY_OPS_TODAY": "2026-01-01"}
         self.old = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
         self.run_cli("example")
+        p = Path(self.tmp.name) / "topics" / TOPIC / "map.json"
+        m = json.loads(p.read_text(encoding="utf-8"))
+        m["mode"] = self.MODE
+        if self.MODE == "strict":
+            m["target"] = 4
+        else:
+            m.pop("target", None)
+        p.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
 
     def tearDown(self):
         for k, v in self.old.items():
@@ -239,6 +249,36 @@ class Panel(Base):
         self.assertIn("学习面板", page)
         state = json.loads(urllib.request.urlopen(base + "/api/state?topic=" + urllib.parse.quote(TOPIC)).read())
         self.assertEqual(state["summary"]["topic"], TOPIC)
+
+
+class QuickMode(Base):
+    MODE = "quick"
+
+    def test_starts_at_level_one_without_diagnostic(self):
+        s = study.summarize(TOPIC)
+        self.assertEqual(s["phase"], "learn")
+        self.assertEqual({r["level"] for r in s["subskills"]}, {1})
+        self.assertEqual(s["target"], 3)
+
+    def test_each_pass_is_worth_a_level_up_to_the_target(self):
+        self.assertEqual(self.record("wushi", "probe", "pass")["level_after"], 2)
+        self.assertEqual(self.record("wushi", "probe", "pass")["level_after"], 3)
+        self.assertEqual(self.record("wushi", "probe", "pass")["level_after"], 3)  # beyond target needs strict rules
+
+    def test_partial_and_told_do_not_count(self):
+        self.record("wushi", "probe", "partial")
+        self.record("wushi", "told", "pass")
+        self.assertEqual(self.level("wushi"), 1)
+
+    def test_failed_review_still_costs_a_level(self):
+        self.record("wushi", "probe", "pass")
+        self.assertEqual(self.record("wushi", "review", "fail")["level_after"], 1)
+
+    def test_done_when_every_subskill_reaches_target_without_exam(self):
+        for sid in [s["id"] for s in study.load_map(TOPIC)["subskills"]]:
+            self.record(sid, "probe", "pass")
+            self.record(sid, "probe", "pass")
+        self.assertEqual(study.summarize(TOPIC)["phase"], "done")
 
 
 if __name__ == "__main__":
