@@ -22,6 +22,7 @@ study-ops 是一个苏格拉底式学习系统：学习者给一份材料（一�
 | `sources/INDEX.md` | `study.py add` | 标题和行号索引 |
 | `map.json` | 你（`modes/add.md`） | 子技能图，每个子技能挂原文出处 |
 | `log.jsonl` | `study.py record` | 每一题的记录。**唯一的事实来源**，不要手改 |
+| `current.json` | `study.py ask` | 正在问的那道题，供学习面板显示 |
 
 级别、到期复习、进度页都是从这几个文件推出来的。
 

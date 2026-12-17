@@ -45,6 +45,8 @@ COSTLY = {"recall", "review", "exam"}
 # Days until the next review, by level reached.
 BASE_INTERVAL = {0: 0, 1: 1, 2: 1, 3: 2, 4: 7, 5: 21}
 MAX_INTERVAL = 90
+# Questions answered from memory: the panel hides the source until the answer is recorded.
+CLOSED_BOOK = {"diagnostic", "recall", "review", "edge", "teach", "exam"}
 LEVEL_NAMES = {
     0: "没听过",
     1: "听说过",
@@ -428,6 +430,202 @@ def cmd_record(a) -> None:
           "passes_toward_next": row["passes_toward_next"], "phase": after["phase"]})
 
 
+# ---------------------------------------------------------------- live panel
+
+def read_lines(topic: str, file: str, start: int, end: int, context: int = 0) -> list[dict]:
+    f = topic_dir(topic) / "sources" / file
+    if not f.is_file():
+        return []
+    lines = f.read_text(encoding="utf-8").splitlines()
+    lo, hi = max(1, start - context), min(len(lines), end + context)
+    return [{"n": i, "text": lines[i - 1], "hit": start <= i <= end} for i in range(lo, hi + 1)]
+
+
+def _parse_lines(spec: str) -> list[int]:
+    m = re.fullmatch(r"\s*(\d+)\s*(?:[-–~]\s*(\d+))?\s*", spec or "")
+    if not m:
+        die(f"--lines 的格式是 起-止，例如 712-716：{spec!r}")
+    a = int(m[1])
+    return [a, int(m[2] or a)]
+
+
+def cmd_ask(a) -> None:
+    m = load_map(a.topic)
+    sub = next((s for s in m["subskills"] if s["id"] == a.subskill), None)
+    if sub is None:
+        die(f"没有子技能 {a.subskill}")
+    cite = (sub.get("cite") or [{}])[0]
+    file = a.file or cite.get("file")
+    lines = _parse_lines(a.lines) if a.lines else cite.get("lines")
+    if file and lines and not read_lines(a.topic, file, lines[0], lines[1]):
+        die(f"引用的原文不存在：{file} {lines}")
+    cur = {"ts": dt.datetime.now().isoformat(timespec="seconds"), "subskill": a.subskill,
+           "kind": a.kind, "question": a.question, "file": file, "lines": lines,
+           "log_len": len(read_log(a.topic))}
+    (topic_dir(a.topic) / "current.json").write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+    emit({"asked": cur})
+
+
+def panel_state(topic: str) -> dict:
+    m = load_map(topic)
+    s = summarize(topic)
+    events = read_log(topic)
+    names = {r["id"]: r["name"] for r in s["subskills"]}
+    cur = None
+    p = topic_dir(topic) / "current.json"
+    if p.is_file():
+        cur = json.loads(p.read_text(encoding="utf-8"))
+        cur["name"] = names.get(cur.get("subskill"), "")
+        cur["source"] = read_lines(topic, cur["file"], *cur["lines"], context=2) if cur.get("file") and cur.get("lines") else []
+    last = None
+    if events:
+        e = events[-1]
+        before = replay(m, events[:-1]).get(e["subskill"], {}).get("level", 0)
+        after = replay(m, events).get(e["subskill"], {}).get("level", 0)
+        last = {**e, "name": names.get(e["subskill"], ""), "level_before": before, "level_after": after}
+    answered = bool(cur and len(events) > cur.get("log_len", len(events)))
+    schedule = sorted(({"date": r["due"], "id": r["id"], "name": r["name"]} for r in s["subskills"]
+                       if r["started"] and r["due"]), key=lambda x: x["date"])
+    closed = bool(cur and cur.get("kind") in CLOSED_BOOK and not answered)
+    if closed:
+        cur["source"] = []
+    return {"summary": s, "current": cur, "answered": answered, "closed_book": closed,
+            "last": last, "schedule": schedule,
+            "level_names": LEVEL_NAMES, "kinds": KINDS}
+
+
+PANEL_HTML = r"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>学习面板</title><style>
+:root{--bg:#fbfaf7;--card:#fff;--fg:#1d1c1a;--fg2:#55534d;--muted:#8a877f;--line:#e4e1d8;--accent:#b4532a;--accent-bg:#f5e9df;
+--good:#3d7a4f;--good-bg:#e6f1e8;--bad:#a83a32;--bad-bg:#f6e4e2;--warn:#9a6a12;--warn-bg:#f8efd9;--track:#ece9e1;--hl:#fff4d6}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#1a1917;--card:#242320;--fg:#ece9e2;--fg2:#c4c0b6;--muted:#8f8b82;
+--line:#3a3833;--accent:#e08a5f;--accent-bg:#3a2a20;--good:#7fbf8f;--good-bg:#1f3326;--bad:#e5867c;--bad-bg:#3a2321;--warn:#e0b45a;--warn-bg:#3a3020;--track:#34322d;--hl:#3b3420}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif}
+main{max-width:1080px;margin:0 auto;padding:22px 16px 40px;display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:18px}
+header{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:baseline;gap:10px}
+h1{font-size:20px;margin:0}.muted{color:var(--muted);font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin:0 0 16px}
+.card h2{font-size:14px;margin:0 0 10px;color:var(--fg2);font-weight:600}
+.chip{display:inline-block;font-size:12px;padding:1px 9px;border-radius:999px;background:var(--accent-bg);color:var(--accent);margin-right:6px}
+.chip.good{background:var(--good-bg);color:var(--good)}.chip.bad{background:var(--bad-bg);color:var(--bad)}.chip.warn{background:var(--warn-bg);color:var(--warn)}
+.q{font-size:18px;line-height:1.6;margin:8px 0 4px;font-weight:600}
+.src{margin:12px 0 0;border-top:1px solid var(--line);padding-top:10px;max-height:460px;overflow:auto;position:relative}
+.ln{display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;padding:2px 6px;border-radius:6px;font-size:14px;color:var(--fg2)}
+.ln b{font-weight:400;color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
+.ln.hit{background:var(--hl);color:var(--fg)}.ln.ctx{opacity:.7;font-size:13px}
+.wait{margin-top:12px;font-size:13px;color:var(--accent)}
+.res{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.res .lv{font-weight:600}
+.mc{margin:8px 0 0;font-size:14px;color:var(--fg2)}
+.row{display:grid;grid-template-columns:minmax(0,1fr) 84px 34px;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--line);font-size:14px}
+.row:first-of-type{border-top:0}.row.cur{font-weight:600}
+.track{height:7px;border-radius:4px;background:var(--track);overflow:hidden}.fill{height:100%;background:var(--accent)}.fill.ok{background:var(--good)}
+.tag{font-size:11px;margin-left:4px;color:var(--warn)}.tag.f{color:var(--accent)}
+ul{margin:0;padding-left:18px;font-size:14px;color:var(--fg2)}li{margin:3px 0}
+.empty{color:var(--muted);font-size:14px}
+@media (max-width:760px){main{grid-template-columns:minmax(0,1fr)}}
+</style></head><body><main>
+<header><h1 id="title">学习面板</h1><span class="muted" id="meta"></span></header>
+<section><div class="card" id="current"></div><div class="card" id="last"></div></section>
+<section><div class="card"><h2>技能图</h2><div id="map"></div></div>
+<div class="card"><h2>还没理清的地方</h2><div id="mcs"></div></div>
+<div class="card"><h2>复习日程</h2><div id="sched"></div></div></section>
+</main><script>
+const TOPIC=decodeURIComponent(location.pathname.split('/').filter(Boolean).pop()||'');
+const KIND={diagnostic:'诊断',probe:'追问',recall:'回忆',review:'复习',edge:'边界题',teach:'讲给外行听',exam:'结业考',told:'讲解'};
+const RES={pass:['答对','good'],partial:['对一半','warn'],fail:['没对','bad']};
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let sig='';
+async function tick(){
+  let d;try{const r=await fetch('/api/state?topic='+encodeURIComponent(TOPIC),{cache:'no-store'});d=await r.json();}catch(e){return}
+  const k=JSON.stringify(d);if(k===sig)return;sig=k;
+  if(d.error){document.getElementById('current').innerHTML='<p class="empty">'+esc(d.error)+'</p>';return}
+  const s=d.summary;document.getElementById('title').textContent=s.title;
+  const ph={diagnostic:'诊断中',learn:'学习中',exam:'可结业考',done:'已结业'}[s.phase];
+  document.getElementById('meta').textContent=`${ph} · 总进度 ${s.overall}% · 目标每项 ${s.target}/5 · ${s.today}`;
+  const c=d.current;let h='<h2>当前这道题</h2>';
+  if(!c){h+='<p class="empty">还没有出题。</p>'}else{
+    h+=`<span class="chip">${KIND[c.kind]||'提问'}</span><span class="chip">${esc(c.subskill)} ${esc(c.name)}</span>`;
+    h+=`<div class="q">${esc(c.question)}</div>`;
+    if(c.source&&c.source.length){h+=`<div class="muted">原文 ${esc(c.file)} 第 ${c.lines[0]}${c.lines[1]!==c.lines[0]?'–'+c.lines[1]:''} 行</div><div class="src">`+
+      c.source.filter(l=>l.hit||l.text.trim()).map(l=>{const tx=l.hit?l.text:(l.text.length>48?l.text.slice(0,48)+'…':l.text);
+        return `<div class="ln${l.hit?' hit':' ctx'}"><b>${l.n}</b><span>${esc(tx)||'&nbsp;'}</span></div>`}).join('')+'</div>'}
+    if(d.closed_book)h+='<p class="muted" style="margin-top:12px">这题凭记忆答，原文在你答完后显示，到时可以对照。</p>';
+    h+=d.answered?'<div class="wait">已作答，判定见下方；上面是这题考的原文</div>':'<div class="wait">在对话里回答，这里会自动更新</div>'}
+  document.getElementById('current').innerHTML=h;
+  const box=document.querySelector('.src'),hit=box&&box.querySelector('.hit');if(hit)box.scrollTop=hit.offsetTop-box.offsetTop-40;
+  const L=d.last;let g='<h2>上一题</h2>';
+  if(!L){g+='<p class="empty">还没有记录。</p>'}else{
+    const [rt,rc]=RES[L.result]||[L.result,''];
+    const mv=L.level_after>L.level_before?`<span class="lv" style="color:var(--good)">${L.level_before} → ${L.level_after} 级 ↑</span>`:
+      L.level_after<L.level_before?`<span class="lv" style="color:var(--bad)">${L.level_before} → ${L.level_after} 级 ↓</span>`:`<span class="muted">保持 ${L.level_after} 级</span>`;
+    g+=`<div class="res"><span class="chip ${rc}">${rt}</span><span class="chip">${KIND[L.kind]||L.kind}</span><span>${esc(L.name)}</span>${mv}</div>`;
+    if(L.question)g+=`<p class="mc">题：${esc(L.question)}</p>`;
+    if(L.misconception)g+=`<p class="mc">记下的误解：${esc(L.misconception)}</p>`;
+    if(L.note)g+=`<p class="mc">备注：${esc(L.note)}</p>`}
+  document.getElementById('last').innerHTML=g;
+  document.getElementById('map').innerHTML=s.subskills.map(r=>{
+    const ok=r.level>=s.target?' ok':'';const cur=c&&c.subskill===r.id?' cur':'';
+    let t='';if(r.id===s.focus)t+='<span class="tag f">重点</span>';if(r.is_due)t+='<span class="tag">今天复习</span>';
+    return `<div class="row${cur}"><div>${esc(r.name)}${t}</div><div class="track" title="${esc(d.level_names[r.level])}"><div class="fill${ok}" style="width:${r.level*20}%"></div></div><div>${r.level}/5</div></div>`}).join('');
+  const mcs=s.subskills.flatMap(r=>r.misconceptions.map(m=>`<li><b>${esc(r.id)}</b> ${esc(m.text)} <span class="muted">${m.date}</span></li>`));
+  document.getElementById('mcs').innerHTML=mcs.length?'<ul>'+mcs.join('')+'</ul>':'<p class="empty">暂无</p>';
+  document.getElementById('sched').innerHTML=d.schedule.length?'<ul>'+d.schedule.map(x=>`<li>${x.date} · ${esc(x.id)} ${esc(x.name)}</li>`).join('')+'</ul>':'<p class="empty">诊断后才有复习日程</p>';
+}
+tick();setInterval(tick,2000);
+</script></body></html>"""
+
+
+def cmd_panel(a) -> None:
+    import http.server
+    import socket
+    import urllib.parse
+    import webbrowser
+
+    load_map(a.topic)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, body: bytes, ctype: str, code: int = 200):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            url = urllib.parse.urlparse(self.path)
+            if url.path == "/api/state":
+                topic = urllib.parse.parse_qs(url.query).get("topic", [a.topic])[0] or a.topic
+                try:
+                    state = panel_state(topic)
+                except SystemExit:
+                    state = {"error": f"读不到主题「{topic}」"}
+                self._send(json.dumps(state, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+            elif url.path.startswith("/t/"):
+                self._send(PANEL_HTML.encode(), "text/html; charset=utf-8")
+            else:
+                self.send_response(302)
+                self.send_header("Location", "/t/" + urllib.parse.quote(a.topic))
+                self.end_headers()
+
+    port = a.port
+    if port == 0:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    url = f"http://127.0.0.1:{port}/t/{urllib.parse.quote(a.topic)}"
+    print(url, flush=True)
+    if not a.no_open:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
 # ---------------------------------------------------------------- doctor & list
 
 def list_topics() -> list[str]:
@@ -604,6 +802,21 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--misconception", "-m", help="暴露出来的错误理解，一句话")
     s.add_argument("--note")
     s.set_defaults(fn=cmd_record)
+
+    s = sub.add_parser("ask", help="出题前调用：把题目和要考的原文写进学习面板")
+    s.add_argument("topic")
+    s.add_argument("subskill")
+    s.add_argument("--question", "-q", required=True)
+    s.add_argument("--kind", default="probe", choices=sorted(KINDS))
+    s.add_argument("--file", help="材料文件名，默认用子技能挂的第一个出处")
+    s.add_argument("--lines", help="这道题考的原文行号，如 712-716；默认用子技能的出处范围")
+    s.set_defaults(fn=cmd_ask)
+
+    s = sub.add_parser("panel", help="开一个本地学习面板（网页），每 2 秒刷新")
+    s.add_argument("topic")
+    s.add_argument("--port", type=int, default=8765, help="端口，0 表示随机")
+    s.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
+    s.set_defaults(fn=cmd_panel)
 
     s = sub.add_parser("example", help="装上示例主题《孙子兵法》前三篇，试用一下")
     s.add_argument("topic", nargs="?", default="孙子兵法")

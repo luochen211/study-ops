@@ -196,5 +196,50 @@ class Output(Base):
         self.assertTrue(report["onboardingNeeded"])
 
 
+class Panel(Base):
+    def test_ask_puts_question_and_highlighted_source_on_the_panel(self):
+        self.run_cli("ask", TOPIC, "wushi", "--kind", "diagnostic", "-q", "五事是哪五个", "--lines", "6-6")
+        st = study.panel_state(TOPIC)
+        self.assertEqual(st["current"]["question"], "五事是哪五个")
+        self.assertTrue(st["closed_book"])
+        self.assertEqual(st["current"]["source"], [])  # no peeking before answering
+        self.assertFalse(st["answered"])
+        self.record("wushi", "diagnostic", "pass", "--level", "2")
+        st = study.panel_state(TOPIC)
+        hits = [l["n"] for l in st["current"]["source"] if l["hit"]]
+        self.assertEqual(hits, [6])
+
+    def test_probe_shows_the_source_while_answering(self):
+        self.run_cli("ask", TOPIC, "wushi", "--kind", "probe", "-q", "题", "--lines", "6-6")
+        st = study.panel_state(TOPIC)
+        self.assertFalse(st["closed_book"])
+        self.assertTrue(st["current"]["source"])
+
+    def test_recording_marks_the_question_answered_and_shows_level_change(self):
+        self.run_cli("ask", TOPIC, "wushi", "-q", "题")
+        self.record("wushi", "diagnostic", "partial", "--level", "1", "-m", "道=道德")
+        st = study.panel_state(TOPIC)
+        self.assertTrue(st["answered"])
+        self.assertEqual((st["last"]["level_before"], st["last"]["level_after"]), (0, 1))
+        self.assertEqual(st["schedule"][0]["id"], "wushi")
+
+    def test_ask_rejects_lines_outside_the_source(self):
+        self.run_cli("ask", TOPIC, "wushi", "-q", "题", "--lines", "9000-9001", expect_exit=1)
+
+    def test_panel_serves_page_and_state(self):
+        import threading, time, urllib.request, urllib.parse, socket
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
+        th = threading.Thread(target=study.main, args=(["panel", TOPIC, "--port", str(port), "--no-open"],), daemon=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            th.start()
+            time.sleep(0.5)
+        base = f"http://127.0.0.1:{port}"
+        page = urllib.request.urlopen(base + "/t/" + urllib.parse.quote(TOPIC)).read().decode()
+        self.assertIn("学习面板", page)
+        state = json.loads(urllib.request.urlopen(base + "/api/state?topic=" + urllib.parse.quote(TOPIC)).read())
+        self.assertEqual(state["summary"]["topic"], TOPIC)
+
+
 if __name__ == "__main__":
     unittest.main()

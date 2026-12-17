@@ -87,7 +87,17 @@ guidao    解释「兵者诡道」，举出示形的例子   [░░░░░░
 
 那条误解会留在记录里，之后复习这一项时，题目会专门针对它出。
 
-`python3 study.py dashboard` 会生成一页本地 HTML 进度页，支持亮色和暗色，手机上也能看。
+### 学习面板
+
+问答在对话里进行，旁边开一页本地网页当面板，每 2 秒自动刷新：
+
+- 当前这道题，和它考的那几行原文（高亮）。诊断、回忆、复习、考试这类凭记忆答的题，原文要等你答完才显示，免得开卷；
+- 上一题的判定：答对、对一半还是没对，级别有没有变；
+- 技能图、还没理清的误解、接下来的复习日程。
+
+上课时 AI 会自己打开（`python3 study.py panel <主题>`）。亮色、暗色和手机宽度都能看。
+
+`python3 study.py dashboard` 另外生成一页静态的总进度页，列出所有主题。
 
 ### 级别规则
 
@@ -130,6 +140,8 @@ python3 study.py check <主题>            # 校验技能图
 python3 study.py cite <主题> <文件> 起 止 # 按行号看原文
 python3 study.py next <主题>             # 这次该做什么
 python3 study.py record <主题> <子技能> --kind recall --result pass -q "题目"
+python3 study.py ask <主题> <子技能> -q "题目" --lines 120-126  # 把当前题写进面板
+python3 study.py panel <主题>            # 开学习面板
 python3 study.py status <主题>           # 技能图
 python3 study.py dashboard               # HTML 进度页
 ```
